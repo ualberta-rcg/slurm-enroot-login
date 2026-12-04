@@ -19,6 +19,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
     mount -o remount,bind,suid / 2>/dev/null || mount -o remount,suid / 2>/dev/null || true
     chmod 0644 /etc/passwd /etc/group 2>/dev/null || true
     [[ -d /var/lib/sss ]] && chmod 0755 /var/lib/sss 2>/dev/null || true
+    [[ -x /usr/local/sbin/admin-sync-sssd-ids ]] && /usr/local/sbin/admin-sync-sssd-ids 2>/dev/null || true
     chmod 1777 /tmp /var/tmp /run/lock 2>/dev/null || true
 fi
 

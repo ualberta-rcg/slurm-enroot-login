@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.2.0] - 2026-12-04 (`26.05.6-3`)
+
+### Changed
+- **Ubuntu 26.04 LTS (`resolute`) base for both user and admin pod images:** Upgraded `images/user/Dockerfile` and `images/admin/Dockerfile` from Ubuntu 24.04 to Ubuntu 26.04 (`u2604` Slurm client DEBs, CERN CVMFS `resolute-prod`, `7zip`, `fastfetch`, `bind9-dnsutils`, `linux-perf`) so pod userlands and `libpam-sss` (`2.12+`) support rootless host SSSD (`sssd:sssd`) as well as root-run SSSD (`0:0`).
+- **Dynamic SSSD UID/GID alignment in `admin-<user>` pods (`admin-sync-sssd-ids`):** Admin entrypoints automatically sync the container's `sssd` user/group in `/etc/passwd` and `/etc/group` to the owner of `/var/lib/sss/pipes/pam` at startup so `pam_sss.so` socket and `SO_PEERCRED` verification succeed regardless of build-time system UID allocation.
+
 ## [2.1.0] - 2026-11-25 (`26.05.6-2`)
 
 ### Added

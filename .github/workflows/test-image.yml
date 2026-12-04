@@ -74,8 +74,8 @@ jobs:
             status/bin/cluster-status status/sbin/cluster-status-bake status/sbin/cluster-status-announce \
             agent-guardrails/bin/agent-guardrails agent-guardrails/etc/claude-code/update-motd.sh \
             deploy/warewulf/render-overlays.sh deploy/warewulf/import-image.sh deploy/standalone/install.sh
-          python3 -m py_compile login-gateway/sbin/sss_ssh_authorizedkeys.filter.py tests/*.py
-          bandit -q -ll login-gateway/sbin/sss_ssh_authorizedkeys.filter.py tests/scan_secrets_pii.py
+          python3 -m py_compile images/admin/admin-sync-sssd-ids login-gateway/sbin/sss_ssh_authorizedkeys.filter.py tests/*.py
+          bandit -q -ll images/admin/admin-sync-sssd-ids login-gateway/sbin/sss_ssh_authorizedkeys.filter.py tests/scan_secrets_pii.py
 
       - name: 🧪 Run Python unit tests
         run: python3 -m unittest discover -v -s tests
@@ -95,25 +95,31 @@ jobs:
       - name: 🎯 Stage Slurm Client DEBs & Resolve Image Version
         run: |
           set -e
-          git clone --depth 1 https://github.com/ualberta-rcg/warewulf-slurmd /tmp/ww
+          git clone --depth 1 https://github.com/ualberta-rcg/warewulf-slurmd-26-04 /tmp/ww
+          PIN_REL=""
+          if [ -s IMAGE_RELEASE ]; then
+            PIN_REL=$(tr -d '[:space:]' < IMAGE_RELEASE)
+          fi
           if [ -n "${{ github.event.inputs.SLURM_VERSION_OVERRIDE }}" ]; then
             DEB_VERSION="${{ github.event.inputs.SLURM_VERSION_OVERRIDE }}"
+          elif [ -n "$PIN_REL" ] \
+               && compgen -G "/tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb" >/dev/null; then
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb \
+              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
+              | sort -V | tail -n1)
           else
-            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_u2404.deb \
-              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2404\.deb/\1/' \
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_u2604.deb \
+              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
               | sort -V | tail -n1)
           fi
           [ -z "$DEB_VERSION" ] && { echo "::error::No DEB version resolved"; exit 1; }
           IMAGE_TAG="$DEB_VERSION"
-          if [ -s IMAGE_RELEASE ]; then
-            PIN_REL=$(tr -d '[:space:]' < IMAGE_RELEASE)
-            if [ "${PIN_REL%-*}" = "${DEB_VERSION%-*}" ]; then
-              IMAGE_TAG="$PIN_REL"
-            fi
+          if [ -n "$PIN_REL" ] && [ "${PIN_REL%-*}" = "${DEB_VERSION%-*}" ]; then
+            IMAGE_TAG="$PIN_REL"
           fi
           echo "Staging Slurm DEBs $DEB_VERSION -> image tag $IMAGE_TAG"
           mkdir -p debs
-          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_u2404.deb debs/
+          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_u2604.deb debs/
           echo "deb_version=$DEB_VERSION" >> $GITHUB_ENV
           echo "image_tag=$IMAGE_TAG" >> $GITHUB_ENV
 
@@ -139,6 +145,7 @@ jobs:
           printf 'ClusterName=slptest\nSlurmctldHost=localhost(127.0.0.1)\nPlugStackConfig=/etc/slurm/plugstack.conf\n' > test-slurm.conf
           CONFMNT="-v $PWD/test-slurm.conf:/etc/slurm/slurm.conf:ro"
           check "containment sentinel" docker run --rm --entrypoint bash slp:user -c 'grep -q "${{ env.image_tag }}" /etc/slurm-login-pods-release'
+          check "Ubuntu 26.04 base"    docker run --rm --entrypoint bash slp:user -c '. /etc/os-release && test "$VERSION_ID" = "26.04"'
           check "srun/sbatch/scontrol" docker run --rm $CONFMNT --entrypoint bash slp:user -c 'srun --version && sbatch --version && scontrol version'
           check "entrypoints + sftp"   docker run --rm --entrypoint bash slp:user -c 'test -x /usr/local/bin/login-shell && test -x /usr/local/bin/container-sshd-entrypoint && test -L /usr/libexec/openssh/sftp-server && test -x /usr/libexec/openssh/sftp-server'
           check "GatewayPorts no"      docker run --rm --entrypoint bash slp:user -c 'grep -q "^GatewayPorts no$" /usr/local/bin/container-sshd-entrypoint'
@@ -173,7 +180,9 @@ jobs:
             fi
           }
           check "containment sentinel" docker run --rm --entrypoint bash slp:admin -c 'grep -q "${{ env.image_tag }}" /etc/slurm-login-pods-release'
-          check "admin entrypoints"    docker run --rm --entrypoint bash slp:admin -c 'test -x /usr/local/bin/admin-container-sshd-entrypoint && test -x /usr/local/bin/admin-login-shell && grep -q "^GatewayPorts no$" /usr/local/bin/admin-container-sshd-entrypoint'
+          check "Ubuntu 26.04 base"    docker run --rm --entrypoint bash slp:admin -c '. /etc/os-release && test "$VERSION_ID" = "26.04"'
+          check "admin entrypoints"    docker run --rm --entrypoint bash slp:admin -c 'test -x /usr/local/bin/admin-container-sshd-entrypoint && test -x /usr/local/bin/admin-login-shell && test -x /usr/local/sbin/admin-sync-sssd-ids && grep -q "^GatewayPorts no$" /usr/local/bin/admin-container-sshd-entrypoint'
+          check "sssd UID/GID sync"    docker run --rm --entrypoint bash slp:admin -c '/usr/local/sbin/admin-sync-sssd-ids --owner 104:106 && test "$(getent passwd sssd | cut -d: -f3,4)" = "104:106" && test "$(getent passwd 104 | cut -d: -f1)" = "sssd" && test "$(getent group 106 | cut -d: -f1)" = "sssd"'
           check "sudo+su+pam_sss"      docker run --rm --entrypoint bash slp:admin -lc 'command -v sudo && command -v su && command -v sshd && find /lib /usr/lib -name pam_sss.so | grep -q pam_sss && visudo -cf /etc/sudoers.d/gateway-admins'
           check "7 AI agent CLIs"      docker run --rm --entrypoint bash slp:admin -lc 'node --version | grep -q "^v22\." && claude --version && codex --version && opencode --version && gemini --version && pi --version && cursor-agent --version && agy --version'
           check "admin unrestricted"   docker run --rm --entrypoint bash slp:admin -c 'test ! -e /etc/claude-code/managed-settings.json && test ! -e /etc/codex/requirements.toml && test ! -d /etc/gemini-cli/policies && test ! -e /etc/pi/extensions/hpc-guardrails.ts && test ! -e /etc/cursor/cli-config.json && LOGIN_SESSION_MODE=admin LOGIN_GUARDRAILS_ENABLED=0 agent-guardrails status | grep -q "admin unrestricted"'

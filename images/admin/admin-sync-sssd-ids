@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Align container sssd UID/GID with a bind-mounted host /var/lib/sss/pipes socket.
+
+SSSD 2.10+ (e.g. Ubuntu 26.04) runs sssd/sssd_pam rootless as the host's `sssd`
+system account, and `pam_sss.so` verifies that both `/var/lib/sss/pipes/pam` and
+`SO_PEERCRED` match either `0:0` or `getpwnam("sssd")` inside the container.
+Because dynamic system UIDs/GIDs allocated at container image build time can
+differ from the host OS image, this helper updates `/etc/passwd` and `/etc/group`
+inside writable `admin-<user>` pods at startup to match the mounted socket owner.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import sys
+
+
+def _detect_owner(pipes_dir: pathlib.Path, override: str | None) -> tuple[int, int] | None:
+    if override:
+        parts = override.split(":", 1)
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            return int(parts[0]), int(parts[1])
+        return None
+
+    for candidate in (pipes_dir / "pam", pipes_dir / "nss", pipes_dir):
+        try:
+            st = candidate.stat()
+            return st.st_uid, st.st_gid
+        except OSError:
+            continue
+    return None
+
+
+def _next_free_id(used: set[int], start: int = 200, end: int = 970) -> int:
+    for cand in range(start, end):
+        if cand not in used:
+            used.add(cand)
+            return cand
+    raise RuntimeError("No free system UID/GID available in range 200..969")
+
+
+def sync_sssd_ids(
+    passwd_path: pathlib.Path,
+    group_path: pathlib.Path,
+    target_uid: int,
+    target_gid: int,
+) -> bool:
+    if target_uid == 0 and target_gid == 0:
+        return False
+    if not (passwd_path.is_file() and group_path.is_file()):
+        return False
+    if not (os.access(passwd_path, os.W_OK) and os.access(group_path, os.W_OK)):
+        return False
+
+    pw_lines = [line for line in passwd_path.read_text(encoding="utf-8").splitlines() if line]
+    gr_lines = [line for line in group_path.read_text(encoding="utf-8").splitlines() if line]
+
+    sssd_pw_ok = False
+    pw_conflict = False
+    used_uids: set[int] = {target_uid}
+    used_gids: set[int] = {target_gid}
+
+    for line in pw_lines:
+        parts = line.split(":")
+        if len(parts) >= 7 and parts[2].isdigit() and parts[3].isdigit():
+            uid, gid = int(parts[2]), int(parts[3])
+            used_uids.add(uid)
+            used_gids.add(gid)
+            if parts[0] == "sssd" and uid == target_uid and gid == target_gid:
+                sssd_pw_ok = True
+            elif parts[0] != "sssd" and uid == target_uid:
+                pw_conflict = True
+
+    sssd_gr_ok = False
+    gr_conflict = False
+    for line in gr_lines:
+        parts = line.split(":")
+        if len(parts) >= 3 and parts[2].isdigit():
+            gid = int(parts[2])
+            used_gids.add(gid)
+            if parts[0] == "sssd" and gid == target_gid:
+                sssd_gr_ok = True
+            elif parts[0] != "sssd" and gid == target_gid:
+                gr_conflict = True
+
+    if sssd_pw_ok and sssd_gr_ok and not pw_conflict and not gr_conflict:
+        return False
+
+    gid_remap: dict[int, int] = {}
+    new_gr: list[str] = []
+    found_sssd_gr = False
+    for line in gr_lines:
+        parts = line.split(":")
+        if len(parts) < 3 or not parts[2].isdigit():
+            new_gr.append(line)
+            continue
+        name, gid = parts[0], int(parts[2])
+        if name == "sssd":
+            parts[2] = str(target_gid)
+            found_sssd_gr = True
+        elif gid == target_gid and gid != 0:
+            reassigned = gid_remap.setdefault(gid, _next_free_id(used_gids))
+            parts[2] = str(reassigned)
+        new_gr.append(":".join(parts))
+    if not found_sssd_gr:
+        new_gr.append(f"sssd:x:{target_gid}:")
+
+    new_pw: list[str] = []
+    found_sssd_pw = False
+    for line in pw_lines:
+        parts = line.split(":")
+        if len(parts) < 7 or not parts[2].isdigit() or not parts[3].isdigit():
+            new_pw.append(line)
+            continue
+        name, uid, gid = parts[0], int(parts[2]), int(parts[3])
+        if name == "sssd":
+            parts[2] = str(target_uid)
+            parts[3] = str(target_gid)
+            found_sssd_pw = True
+        else:
+            if uid == target_uid and uid != 0:
+                parts[2] = str(_next_free_id(used_uids))
+            if gid in gid_remap:
+                parts[3] = str(gid_remap[gid])
+        new_pw.append(":".join(parts))
+    if not found_sssd_pw:
+        new_pw.append(
+            f"sssd:x:{target_uid}:{target_gid}:SSSD system user:/var/lib/sss:/usr/sbin/nologin"
+        )
+
+    tmp_gr = group_path.with_name(f".{group_path.name}.sssd-sync")
+    tmp_pw = passwd_path.with_name(f".{passwd_path.name}.sssd-sync")
+    tmp_gr.write_text("\n".join(new_gr) + "\n", encoding="utf-8")
+    tmp_pw.write_text("\n".join(new_pw) + "\n", encoding="utf-8")
+    os.chmod(tmp_gr, 0o644)
+    os.chmod(tmp_pw, 0o644)
+    os.replace(tmp_gr, group_path)
+    os.replace(tmp_pw, passwd_path)
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--passwd", default="/etc/passwd", type=pathlib.Path)
+    parser.add_argument("--group", default="/etc/group", type=pathlib.Path)
+    parser.add_argument("--pipes-dir", default="/var/lib/sss/pipes", type=pathlib.Path)
+    parser.add_argument("--owner", default=None, help="Override detected UID:GID (for testing)")
+    args = parser.parse_args(argv)
+
+    detected = _detect_owner(args.pipes_dir, args.owner)
+    if detected is None:
+        return 0
+    sync_sssd_ids(args.passwd, args.group, detected[0], detected[1])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

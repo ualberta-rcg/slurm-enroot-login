@@ -4,26 +4,26 @@
 # Build from the repository root (Slurm client DEBs staged at ./debs):
 #   docker build -f images/admin/Dockerfile -t slurm-login-pods:admin .
 #
-# Same Ubuntu 24.04 userland as images/user/Dockerfile, plus sudo and
+# Same Ubuntu 26.04 userland as images/user/Dockerfile, plus sudo and
 # libpam-sss, so an opted-in gateway admin can `sudo -i` inside an isolated
 # admin-<user> pod without landing on the gateway host.
 #
 # Public image — NO SECRETS, no site config (see SECRETS.md).
 # =============================================================================
 
-FROM ubuntu:24.04 AS pyxis-builder
+FROM ubuntu:26.04 AS pyxis-builder
 ENV DEBIAN_FRONTEND=noninteractive
 COPY debs/ /tmp/debs/
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc make libc6-dev git ca-certificates && \
-    dpkg -i /tmp/debs/slurm-smd_*_u2404.deb /tmp/debs/slurm-smd-dev_*_u2404.deb 2>/dev/null || \
+    dpkg -i /tmp/debs/slurm-smd_*_u2604.deb /tmp/debs/slurm-smd-dev_*_u2604.deb 2>/dev/null || \
         apt-get install -f -y && \
     PYXIS_TAG=$(git ls-remote --tags https://github.com/NVIDIA/pyxis 'v*' \
         | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1) && \
     git clone --depth 1 --branch "$PYXIS_TAG" https://github.com/NVIDIA/pyxis /tmp/pyxis && \
     make -C /tmp/pyxis && cp /tmp/pyxis/spank_pyxis.so /spank_pyxis.so
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ARG IMAGE_VERSION=dev
 ENV DEBIAN_FRONTEND=noninteractive
@@ -37,7 +37,7 @@ RUN groupadd -g 999 slurm && useradd -u 999 -g 999 -M -s /usr/sbin/nologin slurm
     groupadd -g 972 munge && useradd -u 972 -g 972 -M -s /usr/sbin/nologin munge
 
 # --- Base interactive tooling + sudo/SSSD PAM + sshd ---
-RUN echo "deb [trusted=yes] http://cvmrepo.s3.cern.ch/cvmrepo/apt noble-prod main" \
+RUN echo "deb [trusted=yes] http://cvmrepo.s3.cern.ch/cvmrepo/apt resolute-prod main" \
         > /etc/apt/sources.list.d/cernvm.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash-completion \
@@ -105,7 +105,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ncdu \
     pv \
     zstd \
-    p7zip-full \
+    7zip \
     lz4 \
     dos2unix \
     colordiff \
@@ -179,6 +179,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     redis-tools \
     glab \
     bpftrace \
+    linux-perf \
     linux-tools-generic \
     atop \
     iotop-c \
@@ -187,7 +188,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cowsay \
     fortune-mod \
     lolcat \
-    neofetch \
+    fastfetch \
     cvmfs-fuse3 \
     msmtp \
     msmtp-mta \
@@ -195,7 +196,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gettext \
     pkg-config \
     libdbus-1-dev \
-    dnsutils \
+    bind9-dnsutils \
     traceroute \
     iputils-ping \
     pdsh \
@@ -216,7 +217,7 @@ RUN ln -sf /usr/bin/batcat /usr/local/bin/bat 2>/dev/null; \
 COPY debs/ /tmp/debs/
 RUN cd /tmp/debs && \
     KEEP=""; \
-    for deb in slurm-smd_*_u2404.deb slurm-smd-client_*_u2404.deb slurm-smd-sackd_*_u2404.deb; do \
+    for deb in slurm-smd_*_u2604.deb slurm-smd-client_*_u2604.deb slurm-smd-sackd_*_u2604.deb; do \
         case "$deb" in \
             *dbgsym*|*dev*|*slurmd*|*slurmctld*|*slurmdbd*|*slurmrestd*|*sview*|*torque*|*openlava*|*doc*) continue;; \
         esac; \
@@ -229,8 +230,10 @@ RUN cd /tmp/debs && \
     if [ -f /usr/share/bash-completion/completions/slurm_completion.sh ]; then \
         ln -sf /usr/share/bash-completion/completions/slurm_completion.sh /etc/bash_completion.d/slurm; \
     fi && \
-    PERF_BIN="$(ls /usr/lib/linux-tools-*/perf 2>/dev/null | head -n 1 || true)" && \
-    if [ -n "$PERF_BIN" ]; then ln -sf "$PERF_BIN" /usr/local/bin/perf; fi && \
+    if [ ! -x /usr/bin/perf ]; then \
+        PERF_BIN="$(ls /usr/lib/linux-tools-*/perf 2>/dev/null | head -n 1 || true)"; \
+        if [ -n "$PERF_BIN" ]; then ln -sf "$PERF_BIN" /usr/local/bin/perf; fi; \
+    fi && \
     rm -rf /tmp/debs /var/lib/apt/lists/*
 
 # --- Sysadmin / K8s / Cloud / IaC CLIs + AI coding agent CLIs ---
@@ -352,6 +355,7 @@ COPY images/user/container-sshd-entrypoint /usr/local/bin/container-sshd-entrypo
 COPY images/user/bin/ /usr/local/bin/
 COPY images/admin/admin-login-shell /usr/local/bin/admin-login-shell
 COPY images/admin/admin-container-sshd-entrypoint /usr/local/bin/admin-container-sshd-entrypoint
+COPY images/admin/admin-sync-sssd-ids /usr/local/sbin/admin-sync-sssd-ids
 COPY images/admin/sudoers.gateway-admins /etc/sudoers.d/gateway-admins
 COPY images/user/profile.d/50-alliance-env.sh /etc/profile.d/50-alliance-env.sh
 COPY images/user/profile.d/zz-cvmfs.sh /etc/profile.d/zz-cvmfs.sh
@@ -360,7 +364,8 @@ RUN chmod 755 /usr/local/bin/login-shell /usr/local/bin/slurm-login-shell \
         /usr/local/bin/login-pod /usr/local/bin/sq \
         /usr/local/bin/seff /usr/local/bin/diskusage_report \
         /usr/local/bin/admin-login-shell \
-        /usr/local/bin/admin-container-sshd-entrypoint && \
+        /usr/local/bin/admin-container-sshd-entrypoint \
+        /usr/local/sbin/admin-sync-sssd-ids && \
     chmod 644 /etc/profile.d/50-alliance-env.sh /etc/profile.d/zz-cvmfs.sh && \
     chmod 440 /etc/sudoers.d/gateway-admins && \
     visudo -cf /etc/sudoers.d/gateway-admins

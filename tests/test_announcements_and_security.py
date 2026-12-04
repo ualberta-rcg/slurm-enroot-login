@@ -15,6 +15,7 @@ ANNOUNCE_CLI = str(REPO_ROOT / "status/sbin/cluster-status-announce")
 ROUTE = str(REPO_ROOT / "login-gateway/libexec/route")
 STOP = str(REPO_ROOT / "login-gateway/libexec/stop")
 IMPORT_IMAGE = str(REPO_ROOT / "deploy/warewulf/import-image.sh")
+ADMIN_SYNC_SSSD = str(REPO_ROOT / "images/admin/admin-sync-sssd-ids")
 
 
 class AnnouncementTests(unittest.TestCase):
@@ -162,6 +163,59 @@ class SecurityAndRobotShimTests(unittest.TestCase):
 
             bad = subprocess.run([STOP, "alice", "bogus"], env=env, text=True, capture_output=True, check=False)
             self.assertNotEqual(bad.returncode, 0)
+
+    def test_admin_sync_sssd_ids_remaps_conflicts_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            pw = p / "passwd"
+            gr = p / "group"
+            pw.write_text(
+                "root:x:0:0:root:/root:/bin/bash\n"
+                "iperf3:x:104:106::/nonexistent:/usr/sbin/nologin\n"
+                "sssd:x:110:110:SSSD system user:/var/lib/sss:/usr/sbin/nologin\n"
+                "slurm:x:999:999::/nonexistent:/usr/sbin/nologin\n"
+            )
+            gr.write_text(
+                "root:x:0:\n"
+                "iperf3:x:106:\n"
+                "sssd:x:110:\n"
+                "slurm:x:999:\n"
+            )
+
+            # Root-owned SSSD (0:0) should be a complete no-op
+            orig_pw = pw.read_text()
+            subprocess.run(
+                ["python3", ADMIN_SYNC_SSSD, "--passwd", str(pw), "--group", str(gr), "--owner", "0:0"],
+                check=True,
+            )
+            self.assertEqual(pw.read_text(), orig_pw)
+
+            # Non-root SSSD (104:106) aligns sssd and re-homes colliding iperf3
+            subprocess.run(
+                ["python3", ADMIN_SYNC_SSSD, "--passwd", str(pw), "--group", str(gr), "--owner", "104:106"],
+                check=True,
+            )
+            pw_entries = {line.split(":")[0]: line.split(":") for line in pw.read_text().splitlines()}
+            gr_entries = {line.split(":")[0]: line.split(":") for line in gr.read_text().splitlines()}
+
+            self.assertEqual((pw_entries["sssd"][2], pw_entries["sssd"][3]), ("104", "106"))
+            self.assertEqual(gr_entries["sssd"][2], "106")
+            self.assertNotEqual(pw_entries["iperf3"][2], "104")
+            self.assertNotEqual(pw_entries["iperf3"][3], "106")
+            self.assertEqual(pw_entries["iperf3"][3], gr_entries["iperf3"][2])
+            self.assertEqual((pw_entries["slurm"][2], pw_entries["slurm"][3]), ("999", "999"))
+            self.assertEqual(stat.S_IMODE(pw.stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(gr.stat().st_mode), 0o644)
+
+            # Second invocation is idempotent
+            synced_pw = pw.read_text()
+            synced_gr = gr.read_text()
+            subprocess.run(
+                ["python3", ADMIN_SYNC_SSSD, "--passwd", str(pw), "--group", str(gr), "--owner", "104:106"],
+                check=True,
+            )
+            self.assertEqual(pw.read_text(), synced_pw)
+            self.assertEqual(gr.read_text(), synced_gr)
 
 
 if __name__ == "__main__":

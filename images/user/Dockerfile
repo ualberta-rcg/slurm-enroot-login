@@ -9,19 +9,19 @@
 # =============================================================================
 
 # --- Pyxis plugin builder: tools live and die here, never in the final image
-FROM ubuntu:24.04 AS pyxis-builder
+FROM ubuntu:26.04 AS pyxis-builder
 ENV DEBIAN_FRONTEND=noninteractive
 COPY debs/ /tmp/debs/
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc make libc6-dev git ca-certificates && \
-    dpkg -i /tmp/debs/slurm-smd_*_u2404.deb /tmp/debs/slurm-smd-dev_*_u2404.deb 2>/dev/null || \
+    dpkg -i /tmp/debs/slurm-smd_*_u2604.deb /tmp/debs/slurm-smd-dev_*_u2604.deb 2>/dev/null || \
         apt-get install -f -y && \
     PYXIS_TAG=$(git ls-remote --tags https://github.com/NVIDIA/pyxis 'v*' \
         | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1) && \
     git clone --depth 1 --branch "$PYXIS_TAG" https://github.com/NVIDIA/pyxis /tmp/pyxis && \
     make -C /tmp/pyxis && cp /tmp/pyxis/spank_pyxis.so /spank_pyxis.so
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ARG IMAGE_VERSION=dev
 ENV DEBIAN_FRONTEND=noninteractive
@@ -36,7 +36,7 @@ RUN groupadd -g 999 slurm && useradd -u 999 -g 999 -M -s /usr/sbin/nologin slurm
     groupadd -g 972 munge && useradd -u 972 -g 972 -M -s /usr/sbin/nologin munge
 
 # --- Base interactive tooling + non-root container sshd support ---
-RUN echo "deb [trusted=yes] http://cvmrepo.s3.cern.ch/cvmrepo/apt noble-prod main" \
+RUN echo "deb [trusted=yes] http://cvmrepo.s3.cern.ch/cvmrepo/apt resolute-prod main" \
         > /etc/apt/sources.list.d/cernvm.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash-completion \
@@ -101,7 +101,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ncdu \
     pv \
     zstd \
-    p7zip-full \
+    7zip \
     lz4 \
     dos2unix \
     colordiff \
@@ -148,7 +148,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cowsay \
     fortune-mod \
     lolcat \
-    neofetch \
+    fastfetch \
     cvmfs-fuse3 \
     msmtp \
     msmtp-mta \
@@ -156,7 +156,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gettext \
     pkg-config \
     libdbus-1-dev \
-    dnsutils \
+    bind9-dnsutils \
     traceroute \
     iputils-ping \
     pdsh \
@@ -174,11 +174,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN ln -sf /usr/bin/batcat /usr/local/bin/bat 2>/dev/null; \
     ln -sf /usr/bin/fdfind /usr/local/bin/fd 2>/dev/null; true
 
-# --- Slurm client DEBs (staged by CI from warewulf-slurmd) ---
+# --- Slurm client DEBs (staged by CI from warewulf-slurmd-26-04) ---
 COPY debs/ /tmp/debs/
 RUN cd /tmp/debs && \
     KEEP=""; \
-    for deb in slurm-smd_*_u2404.deb slurm-smd-client_*_u2404.deb slurm-smd-sackd_*_u2404.deb; do \
+    for deb in slurm-smd_*_u2604.deb slurm-smd-client_*_u2604.deb slurm-smd-sackd_*_u2604.deb; do \
         case "$deb" in \
             *dbgsym*|*dev*|*slurmd*|*slurmctld*|*slurmdbd*|*slurmrestd*|*sview*|*torque*|*openlava*|*doc*) continue;; \
         esac; \

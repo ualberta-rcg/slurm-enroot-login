@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       SLURM_VERSION_OVERRIDE:
-        description: 'Optional: Slurm deb version (e.g. 26.05.6-1). Leave empty for newest in warewulf-slurmd.'
+        description: 'Optional: Slurm deb version (e.g. 26.05.6-1). Leave empty for IMAGE_RELEASE / newest in warewulf-slurmd-26-04.'
         required: false
         default: ''
   push:
@@ -63,32 +63,39 @@ jobs:
       - name: 🎯 Determine Slurm DEB Version & Image Tag
         run: |
           set -e
-          git clone --depth 1 https://github.com/ualberta-rcg/warewulf-slurmd /tmp/ww
+          git clone --depth 1 https://github.com/ualberta-rcg/warewulf-slurmd-26-04 /tmp/ww
+          PIN_REL=""
+          if [ -s IMAGE_RELEASE ]; then
+            PIN_REL=$(tr -d '[:space:]' < IMAGE_RELEASE)
+          fi
           if [ -n "${{ github.event.inputs.SLURM_VERSION_OVERRIDE }}" ]; then
             DEB_VERSION="${{ github.event.inputs.SLURM_VERSION_OVERRIDE }}"
             echo "✅ Using manual override: $DEB_VERSION"
-          else
-            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_u2404.deb \
-              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2404\.deb/\1/' \
+          elif [ "${{ github.event_name }}" != "schedule" ] && [ -n "$PIN_REL" ] \
+               && compgen -G "/tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb" >/dev/null; then
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb \
+              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
               | sort -V | tail -n1)
-            [ -z "$DEB_VERSION" ] && { echo "❌ No u2404 DEBs found in warewulf-slurmd."; exit 1; }
+            echo "📌 Using IMAGE_RELEASE series ($PIN_REL) -> DEB version: $DEB_VERSION"
+          else
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_u2604.deb \
+              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
+              | sort -V | tail -n1)
+            [ -z "$DEB_VERSION" ] && { echo "❌ No u2604 DEBs found in warewulf-slurmd-26-04."; exit 1; }
             echo "🔬 Newest DEB version: $DEB_VERSION"
           fi
           IMAGE_TAG="$DEB_VERSION"
-          if [ -s IMAGE_RELEASE ]; then
-            PIN_REL=$(tr -d '[:space:]' < IMAGE_RELEASE)
-            if [ "${PIN_REL%-*}" = "${DEB_VERSION%-*}" ]; then
-              IMAGE_TAG="$PIN_REL"
-            fi
+          if [ -n "$PIN_REL" ] && [ "${PIN_REL%-*}" = "${DEB_VERSION%-*}" ]; then
+            IMAGE_TAG="$PIN_REL"
           fi
           echo "🏷️ Publishing image tag: $IMAGE_TAG (Slurm DEBs: $DEB_VERSION)"
           echo "deb_version=$DEB_VERSION" >> $GITHUB_ENV
           echo "version=$IMAGE_TAG" >> $GITHUB_ENV
 
           mkdir -p debs
-          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_u2404.deb debs/ 2>/dev/null || true
-          [ -f "debs/slurm-smd_${DEB_VERSION}_amd64_u2404.deb" ] || { echo "❌ slurm-smd ${DEB_VERSION} DEB not found."; exit 1; }
-          [ -f "debs/slurm-smd-client_${DEB_VERSION}_amd64_u2404.deb" ] || { echo "❌ slurm-smd-client ${DEB_VERSION} DEB not found."; exit 1; }
+          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_u2604.deb debs/ 2>/dev/null || true
+          [ -f "debs/slurm-smd_${DEB_VERSION}_amd64_u2604.deb" ] || { echo "❌ slurm-smd ${DEB_VERSION} DEB not found."; exit 1; }
+          [ -f "debs/slurm-smd-client_${DEB_VERSION}_amd64_u2604.deb" ] || { echo "❌ slurm-smd-client ${DEB_VERSION} DEB not found."; exit 1; }
 
           if [ "${{ github.event_name }}" = "schedule" ] \
              && curl -sf "https://hub.docker.com/v2/repositories/$DOCKER_REPO/tags/$IMAGE_TAG" > /dev/null; then
@@ -114,6 +121,7 @@ jobs:
           printf 'ClusterName=slptest\nSlurmctldHost=localhost(127.0.0.1)\nPlugStackConfig=/etc/slurm/plugstack.conf\n' > test-slurm.conf
           CONFMNT="-v $PWD/test-slurm.conf:/etc/slurm/slurm.conf:ro"
           docker run --rm --entrypoint test $DOCKER_REPO:latest -s /etc/slurm-login-pods-release
+          docker run --rm --entrypoint bash $DOCKER_REPO:latest -c '. /etc/os-release && test "$VERSION_ID" = "26.04"'
           docker run --rm $CONFMNT --entrypoint srun $DOCKER_REPO:latest --version
           docker run --rm $CONFMNT --entrypoint sbatch $DOCKER_REPO:latest --version
           docker run --rm --entrypoint bash $DOCKER_REPO:latest /usr/local/bin/login-shell -c 'echo "$PATH" | grep -q "/etc/cluster-status/bin" && cluster-status --plain --only header'
@@ -136,6 +144,7 @@ jobs:
         run: |
           set -e
           docker run --rm --entrypoint test $DOCKER_REPO:admin -s /etc/slurm-login-pods-release
+          docker run --rm --entrypoint bash $DOCKER_REPO:admin -c '. /etc/os-release && test "$VERSION_ID" = "26.04" && test -x /usr/local/sbin/admin-sync-sssd-ids'
           docker run --rm --entrypoint bash $DOCKER_REPO:admin -lc 'command -v sudo && command -v su && command -v sshd && visudo -cf /etc/sudoers.d/gateway-admins'
           docker run --rm --entrypoint bash $DOCKER_REPO:admin -lc 'claude --version && codex --version && opencode --version && gemini --version && pi --version && cursor-agent --version && agy --version'
           docker run --rm --entrypoint bash $DOCKER_REPO:admin -c 'test ! -e /etc/claude-code/managed-settings.json && test ! -e /etc/codex/requirements.toml && test ! -d /etc/gemini-cli/policies'
