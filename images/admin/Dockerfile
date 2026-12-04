@@ -47,8 +47,8 @@ RUN . /etc/os-release && \
     echo "deb [trusted=yes] http://cvmrepo.s3.cern.ch/cvmrepo/apt ${VERSION_CODENAME}-prod main" \
         > /etc/apt/sources.list.d/cernvm.list
 RUN apt-get update && \
-    FETCH_PKG="fastfetch"; apt-cache show fastfetch >/dev/null 2>&1 || FETCH_PKG="neofetch"; \
-    PERF_PKG=""; apt-cache show linux-perf >/dev/null 2>&1 && PERF_PKG="linux-perf"; \
+    FETCH_PKG="fastfetch"; PERF_PKG="linux-perf"; \
+    if [ "${UBUNTU_RELEASE}" = "24.04" ]; then FETCH_PKG="neofetch"; PERF_PKG=""; fi; \
     apt-get install -y --no-install-recommends \
     bash-completion \
     ca-certificates \
