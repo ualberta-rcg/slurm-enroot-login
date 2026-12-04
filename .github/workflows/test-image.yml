@@ -96,12 +96,11 @@ jobs:
     name: 🐳 Build & Smoke Test (Ubuntu ${{ matrix.ubuntu_release }})
     runs-on: ubuntu-24.04
     needs: secrets-and-unit-tests
-    if: github.event_name != 'workflow_dispatch' || inputs.UBUNTU_RELEASE == 'all' || inputs.UBUNTU_RELEASE == matrix.ubuntu_release
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        ubuntu_release: ['26.04', '24.04']
+        ubuntu_release: ${{ (github.event.inputs.UBUNTU_RELEASE == '26.04' && fromJSON('["26.04"]')) || (github.event.inputs.UBUNTU_RELEASE == '24.04' && fromJSON('["24.04"]')) || fromJSON('["26.04", "24.04"]') }}
     steps:
       - name: 🛠️ Checkout Repository
         uses: actions/checkout@v4
