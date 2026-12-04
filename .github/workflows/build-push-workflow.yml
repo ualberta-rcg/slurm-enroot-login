@@ -5,22 +5,34 @@
 # to Docker Hub (using vars/secrets DOCKER_HUB_REPO, DOCKER_HUB_USER,
 # secrets.DOCKER_HUB_TOKEN).
 #
-# Tags pushed:
-#   <repo>:<image_tag>, <repo>:latest
-#   <repo>:admin-<image_tag>, <repo>:admin
+# Tags pushed (UBUNTU_RELEASE=26.04, default):
+#   <repo>:<image_tag>, <repo>:u2604-<image_tag>, <repo>:latest
+#   <repo>:admin-<image_tag>, <repo>:admin-u2604-<image_tag>, <repo>:admin
+# Tags pushed (UBUNTU_RELEASE=24.04, optional):
+#   <repo>:u2404-<image_tag>, <repo>:u2404
+#   <repo>:admin-u2404-<image_tag>, <repo>:admin-u2404
 # =============================================================================
 name: Build and Push Login Image
 
 on:
   workflow_dispatch:
     inputs:
+      UBUNTU_RELEASE:
+        description: 'Target Ubuntu LTS base image (26.04 default, 24.04 optional).'
+        required: false
+        type: choice
+        options:
+          - '26.04'
+          - '24.04'
+        default: '26.04'
       SLURM_VERSION_OVERRIDE:
-        description: 'Optional: Slurm deb version (e.g. 26.05.6-1). Leave empty for IMAGE_RELEASE / newest in warewulf-slurmd-26-04.'
+        description: 'Optional: Slurm deb version (e.g. 26.05.6-1). Leave empty for IMAGE_RELEASE / newest.'
         required: false
         default: ''
   push:
     branches:
       - main
+      - 'u2404-*'
     paths:
       - 'IMAGE_RELEASE'
       - 'images/**'
@@ -60,10 +72,24 @@ jobs:
       - name: 🔍 Scan for secrets, credentials, and PII
         run: python3 tests/scan_secrets_pii.py
 
-      - name: 🎯 Determine Slurm DEB Version & Image Tag
+      - name: 🎯 Determine Ubuntu Suite, Slurm DEB Version & Image Tag
         run: |
           set -e
-          git clone --depth 1 https://github.com/ualberta-rcg/warewulf-slurmd-26-04 /tmp/ww
+          UBUNTU_REL="${{ github.event.inputs.UBUNTU_RELEASE || vars.UBUNTU_RELEASE || '26.04' }}"
+          case "${{ github.ref_name }}" in
+            u2404-*) UBUNTU_REL="24.04" ;;
+          esac
+          if [ "$UBUNTU_REL" = "24.04" ]; then
+            WW_REPO="https://github.com/ualberta-rcg/warewulf-slurmd"
+            DEB_SUFFIX="u2404"
+          else
+            UBUNTU_REL="26.04"
+            WW_REPO="https://github.com/ualberta-rcg/warewulf-slurmd-26-04"
+            DEB_SUFFIX="u2604"
+          fi
+          echo "🐧 Target Ubuntu release: $UBUNTU_REL ($DEB_SUFFIX from $WW_REPO)"
+          git clone --depth 1 "$WW_REPO" /tmp/ww
+
           PIN_REL=""
           if [ -s IMAGE_RELEASE ]; then
             PIN_REL=$(tr -d '[:space:]' < IMAGE_RELEASE)
@@ -72,34 +98,39 @@ jobs:
             DEB_VERSION="${{ github.event.inputs.SLURM_VERSION_OVERRIDE }}"
             echo "✅ Using manual override: $DEB_VERSION"
           elif [ "${{ github.event_name }}" != "schedule" ] && [ -n "$PIN_REL" ] \
-               && compgen -G "/tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb" >/dev/null; then
-            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb \
-              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
+               && compgen -G "/tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_${DEB_SUFFIX}.deb" >/dev/null; then
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_${DEB_SUFFIX}.deb \
+              | sed -E "s/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_${DEB_SUFFIX}\.deb/\1/" \
               | sort -V | tail -n1)
             echo "📌 Using IMAGE_RELEASE series ($PIN_REL) -> DEB version: $DEB_VERSION"
           else
-            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_u2604.deb \
-              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_${DEB_SUFFIX}.deb \
+              | sed -E "s/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_${DEB_SUFFIX}\.deb/\1/" \
               | sort -V | tail -n1)
-            [ -z "$DEB_VERSION" ] && { echo "❌ No u2604 DEBs found in warewulf-slurmd-26-04."; exit 1; }
+            [ -z "$DEB_VERSION" ] && { echo "❌ No ${DEB_SUFFIX} DEBs found in ${WW_REPO}."; exit 1; }
             echo "🔬 Newest DEB version: $DEB_VERSION"
           fi
           IMAGE_TAG="$DEB_VERSION"
           if [ -n "$PIN_REL" ] && [ "${PIN_REL%-*}" = "${DEB_VERSION%-*}" ]; then
             IMAGE_TAG="$PIN_REL"
           fi
-          echo "🏷️ Publishing image tag: $IMAGE_TAG (Slurm DEBs: $DEB_VERSION)"
+          CHECK_TAG="$IMAGE_TAG"
+          [ "$UBUNTU_REL" = "24.04" ] && CHECK_TAG="u2404-${IMAGE_TAG}"
+
+          echo "🏷️ Publishing image tag: $IMAGE_TAG (Ubuntu $UBUNTU_REL, Slurm DEBs: $DEB_VERSION)"
+          echo "ubuntu_release=$UBUNTU_REL" >> $GITHUB_ENV
+          echo "deb_suffix=$DEB_SUFFIX" >> $GITHUB_ENV
           echo "deb_version=$DEB_VERSION" >> $GITHUB_ENV
           echo "version=$IMAGE_TAG" >> $GITHUB_ENV
 
           mkdir -p debs
-          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_u2604.deb debs/ 2>/dev/null || true
-          [ -f "debs/slurm-smd_${DEB_VERSION}_amd64_u2604.deb" ] || { echo "❌ slurm-smd ${DEB_VERSION} DEB not found."; exit 1; }
-          [ -f "debs/slurm-smd-client_${DEB_VERSION}_amd64_u2604.deb" ] || { echo "❌ slurm-smd-client ${DEB_VERSION} DEB not found."; exit 1; }
+          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_${DEB_SUFFIX}.deb debs/ 2>/dev/null || true
+          [ -f "debs/slurm-smd_${DEB_VERSION}_amd64_${DEB_SUFFIX}.deb" ] || { echo "❌ slurm-smd ${DEB_VERSION} (${DEB_SUFFIX}) DEB not found."; exit 1; }
+          [ -f "debs/slurm-smd-client_${DEB_VERSION}_amd64_${DEB_SUFFIX}.deb" ] || { echo "❌ slurm-smd-client ${DEB_VERSION} (${DEB_SUFFIX}) DEB not found."; exit 1; }
 
           if [ "${{ github.event_name }}" = "schedule" ] \
-             && curl -sf "https://hub.docker.com/v2/repositories/$DOCKER_REPO/tags/$IMAGE_TAG" > /dev/null; then
-            echo "⏭️ Image $IMAGE_TAG already published; nothing new. Skipping."
+             && curl -sf "https://hub.docker.com/v2/repositories/$DOCKER_REPO/tags/$CHECK_TAG" > /dev/null; then
+            echo "⏭️ Image $CHECK_TAG already published; nothing new. Skipping."
             echo "skip=true" >> $GITHUB_ENV
             exit 0
           fi
@@ -108,11 +139,13 @@ jobs:
         if: env.skip != 'true'
         run: |
           set -o pipefail
-          docker build -f images/user/Dockerfile --build-arg IMAGE_VERSION="${{ env.version }}" -t $DOCKER_REPO:${{ env.version }} . 2>&1 | tee /tmp/build.log || {
+          docker build -f images/user/Dockerfile \
+            --build-arg UBUNTU_RELEASE="${{ env.ubuntu_release }}" \
+            --build-arg IMAGE_VERSION="${{ env.version }}" \
+            -t slp-build:user . 2>&1 | tee /tmp/build.log || {
             echo "::error::build failed: $(grep -vE '^ #[0-9]+ \[|^ *[0-9]+ \||^>>>|^ ---$' /tmp/build.log | tail -n8 | tr '\n' ' ' | cut -c1-800)"
             exit 1
           }
-          docker tag $DOCKER_REPO:${{ env.version }} $DOCKER_REPO:latest
 
       - name: 🧪 Smoke Test User Image
         if: env.skip != 'true'
@@ -120,36 +153,38 @@ jobs:
           set -e
           printf 'ClusterName=slptest\nSlurmctldHost=localhost(127.0.0.1)\nPlugStackConfig=/etc/slurm/plugstack.conf\n' > test-slurm.conf
           CONFMNT="-v $PWD/test-slurm.conf:/etc/slurm/slurm.conf:ro"
-          docker run --rm --entrypoint test $DOCKER_REPO:latest -s /etc/slurm-login-pods-release
-          docker run --rm --entrypoint bash $DOCKER_REPO:latest -c '. /etc/os-release && test "$VERSION_ID" = "26.04"'
-          docker run --rm $CONFMNT --entrypoint srun $DOCKER_REPO:latest --version
-          docker run --rm $CONFMNT --entrypoint sbatch $DOCKER_REPO:latest --version
-          docker run --rm --entrypoint bash $DOCKER_REPO:latest /usr/local/bin/login-shell -c 'echo "$PATH" | grep -q "/etc/cluster-status/bin" && cluster-status --plain --only header'
-          docker run --rm --entrypoint bash $DOCKER_REPO:latest -lc 'claude --version && codex --version && opencode --version && gemini --version && pi --version && cursor-agent --version && agy --version && uv --version && gh --version && globus version && ! command -v nmap'
-          docker run --rm --entrypoint bash $DOCKER_REPO:latest -c 'test -s /etc/claude-code/CLAUDE.md && test -s /etc/claude-code/managed-settings.json && agent-guardrails status'
-          docker run --rm --entrypoint bash $DOCKER_REPO:latest -c 'ls /etc/ssh/ssh_host_* >/dev/null 2>&1 && exit 1 || exit 0'
+          docker run --rm --entrypoint test slp-build:user -s /etc/slurm-login-pods-release
+          docker run --rm --entrypoint bash slp-build:user -c '. /etc/os-release && test "$VERSION_ID" = "${{ env.ubuntu_release }}"'
+          docker run --rm $CONFMNT --entrypoint srun slp-build:user --version
+          docker run --rm $CONFMNT --entrypoint sbatch slp-build:user --version
+          docker run --rm --entrypoint bash slp-build:user /usr/local/bin/login-shell -c 'echo "$PATH" | grep -q "/etc/cluster-status/bin" && cluster-status --plain --only header'
+          docker run --rm --entrypoint bash slp-build:user -lc 'claude --version && codex --version && opencode --version && gemini --version && pi --version && cursor-agent --version && agy --version && uv --version && gh --version && globus version && ! command -v nmap'
+          docker run --rm --entrypoint bash slp-build:user -c 'test -s /etc/claude-code/CLAUDE.md && test -s /etc/claude-code/managed-settings.json && agent-guardrails status'
+          docker run --rm --entrypoint bash slp-build:user -c 'ls /etc/ssh/ssh_host_* >/dev/null 2>&1 && exit 1 || exit 0'
 
       - name: 🐳 Build Admin Image
         if: env.skip != 'true'
         run: |
           set -o pipefail
-          docker build -f images/admin/Dockerfile --build-arg IMAGE_VERSION="${{ env.version }}" -t $DOCKER_REPO:admin-${{ env.version }} . 2>&1 | tee /tmp/admin-build.log || {
+          docker build -f images/admin/Dockerfile \
+            --build-arg UBUNTU_RELEASE="${{ env.ubuntu_release }}" \
+            --build-arg IMAGE_VERSION="${{ env.version }}" \
+            -t slp-build:admin . 2>&1 | tee /tmp/admin-build.log || {
             echo "::error::admin build failed: $(grep -vE '^ #[0-9]+ \[|^ *[0-9]+ \||^>>>|^ ---$' /tmp/admin-build.log | tail -n8 | tr '\n' ' ' | cut -c1-800)"
             exit 1
           }
-          docker tag $DOCKER_REPO:admin-${{ env.version }} $DOCKER_REPO:admin
 
       - name: 🧪 Smoke Test Admin Image
         if: env.skip != 'true'
         run: |
           set -e
-          docker run --rm --entrypoint test $DOCKER_REPO:admin -s /etc/slurm-login-pods-release
-          docker run --rm --entrypoint bash $DOCKER_REPO:admin -c '. /etc/os-release && test "$VERSION_ID" = "26.04" && test -x /usr/local/sbin/admin-sync-sssd-ids'
-          docker run --rm --entrypoint bash $DOCKER_REPO:admin -lc 'command -v sudo && command -v su && command -v sshd && visudo -cf /etc/sudoers.d/gateway-admins'
-          docker run --rm --entrypoint bash $DOCKER_REPO:admin -lc 'claude --version && codex --version && opencode --version && gemini --version && pi --version && cursor-agent --version && agy --version'
-          docker run --rm --entrypoint bash $DOCKER_REPO:admin -c 'test ! -e /etc/claude-code/managed-settings.json && test ! -e /etc/codex/requirements.toml && test ! -d /etc/gemini-cli/policies'
-          docker run --rm --entrypoint bash $DOCKER_REPO:admin -lc 'kubectl version --client && helm version && k9s version && ansible --version && clush --version && ipmitool -V && nmap --version && tofu --version && aws --version && s5cmd version && openstack --version && perf --version'
-          docker run --rm --entrypoint bash $DOCKER_REPO:admin -c 'ls /etc/ssh/ssh_host_* >/dev/null 2>&1 && exit 1 || exit 0'
+          docker run --rm --entrypoint test slp-build:admin -s /etc/slurm-login-pods-release
+          docker run --rm --entrypoint bash slp-build:admin -c '. /etc/os-release && test "$VERSION_ID" = "${{ env.ubuntu_release }}" && test -x /usr/local/sbin/admin-sync-sssd-ids'
+          docker run --rm --entrypoint bash slp-build:admin -lc 'command -v sudo && command -v su && command -v sshd && visudo -cf /etc/sudoers.d/gateway-admins'
+          docker run --rm --entrypoint bash slp-build:admin -lc 'claude --version && codex --version && opencode --version && gemini --version && pi --version && cursor-agent --version && agy --version'
+          docker run --rm --entrypoint bash slp-build:admin -c 'test ! -e /etc/claude-code/managed-settings.json && test ! -e /etc/codex/requirements.toml && test ! -d /etc/gemini-cli/policies'
+          docker run --rm --entrypoint bash slp-build:admin -lc 'kubectl version --client && helm version && k9s version && ansible --version && clush --version && ipmitool -V && nmap --version && tofu --version && aws --version && s5cmd version && openstack --version && perf --version'
+          docker run --rm --entrypoint bash slp-build:admin -c 'ls /etc/ssh/ssh_host_* >/dev/null 2>&1 && exit 1 || exit 0'
 
       - name: 🔑 Docker Hub Login
         if: env.skip != 'true'
@@ -160,11 +195,32 @@ jobs:
             exit 1
           }
 
-      - name: 🚀 Push
+      - name: 🚀 Tag & Push
         if: env.skip != 'true'
         run: |
-          docker push $DOCKER_REPO:${{ env.version }}
-          docker push $DOCKER_REPO:latest
-          docker push $DOCKER_REPO:admin-${{ env.version }}
-          docker push $DOCKER_REPO:admin
-          echo "## Pushed $DOCKER_REPO:${{ env.version }} + :latest and :admin-${{ env.version }} + :admin" >> $GITHUB_STEP_SUMMARY
+          set -e
+          if [ "${{ env.ubuntu_release }}" = "24.04" ]; then
+            docker tag slp-build:user $DOCKER_REPO:u2404-${{ env.version }}
+            docker tag slp-build:user $DOCKER_REPO:u2404
+            docker tag slp-build:admin $DOCKER_REPO:admin-u2404-${{ env.version }}
+            docker tag slp-build:admin $DOCKER_REPO:admin-u2404
+            docker push $DOCKER_REPO:u2404-${{ env.version }}
+            docker push $DOCKER_REPO:u2404
+            docker push $DOCKER_REPO:admin-u2404-${{ env.version }}
+            docker push $DOCKER_REPO:admin-u2404
+            echo "## Pushed Ubuntu 24.04 tags: $DOCKER_REPO:u2404-${{ env.version }} (:u2404) & :admin-u2404-${{ env.version }} (:admin-u2404)" >> $GITHUB_STEP_SUMMARY
+          else
+            docker tag slp-build:user $DOCKER_REPO:${{ env.version }}
+            docker tag slp-build:user $DOCKER_REPO:u2604-${{ env.version }}
+            docker tag slp-build:user $DOCKER_REPO:latest
+            docker tag slp-build:admin $DOCKER_REPO:admin-${{ env.version }}
+            docker tag slp-build:admin $DOCKER_REPO:admin-u2604-${{ env.version }}
+            docker tag slp-build:admin $DOCKER_REPO:admin
+            docker push $DOCKER_REPO:${{ env.version }}
+            docker push $DOCKER_REPO:u2604-${{ env.version }}
+            docker push $DOCKER_REPO:latest
+            docker push $DOCKER_REPO:admin-${{ env.version }}
+            docker push $DOCKER_REPO:admin-u2604-${{ env.version }}
+            docker push $DOCKER_REPO:admin
+            echo "## Pushed Ubuntu 26.04 tags: $DOCKER_REPO:${{ env.version }} (:u2604-${{ env.version }}, :latest) & :admin-${{ env.version }} (:admin-u2604-${{ env.version }}, :admin)" >> $GITHUB_STEP_SUMMARY
+          fi

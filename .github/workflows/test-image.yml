@@ -12,6 +12,15 @@ name: Test Login Images & Gateway
 on:
   workflow_dispatch:
     inputs:
+      UBUNTU_RELEASE:
+        description: 'Ubuntu LTS release(s) to build & smoke-test.'
+        required: false
+        type: choice
+        options:
+          - 'all'
+          - '26.04'
+          - '24.04'
+        default: 'all'
       SLURM_VERSION_OVERRIDE:
         description: 'Optional: Slurm deb version (e.g. 26.05.6-1). Leave empty for newest.'
         required: false
@@ -84,10 +93,15 @@ jobs:
         run: bats tests/transfer_fastpath.bats tests/hostname_hook.bats
 
   build-test:
-    name: 🐳 Build & Smoke Test (User + Admin Images)
+    name: 🐳 Build & Smoke Test (Ubuntu ${{ matrix.ubuntu_release }})
     runs-on: ubuntu-24.04
     needs: secrets-and-unit-tests
+    if: github.event_name != 'workflow_dispatch' || inputs.UBUNTU_RELEASE == 'all' || inputs.UBUNTU_RELEASE == matrix.ubuntu_release
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu_release: ['26.04', '24.04']
     steps:
       - name: 🛠️ Checkout Repository
         uses: actions/checkout@v4
@@ -95,7 +109,15 @@ jobs:
       - name: 🎯 Stage Slurm Client DEBs & Resolve Image Version
         run: |
           set -e
-          git clone --depth 1 https://github.com/ualberta-rcg/warewulf-slurmd-26-04 /tmp/ww
+          UBUNTU_REL="${{ matrix.ubuntu_release }}"
+          if [ "$UBUNTU_REL" = "24.04" ]; then
+            WW_REPO="https://github.com/ualberta-rcg/warewulf-slurmd"
+            DEB_SUFFIX="u2404"
+          else
+            WW_REPO="https://github.com/ualberta-rcg/warewulf-slurmd-26-04"
+            DEB_SUFFIX="u2604"
+          fi
+          git clone --depth 1 "$WW_REPO" /tmp/ww
           PIN_REL=""
           if [ -s IMAGE_RELEASE ]; then
             PIN_REL=$(tr -d '[:space:]' < IMAGE_RELEASE)
@@ -103,13 +125,13 @@ jobs:
           if [ -n "${{ github.event.inputs.SLURM_VERSION_OVERRIDE }}" ]; then
             DEB_VERSION="${{ github.event.inputs.SLURM_VERSION_OVERRIDE }}"
           elif [ -n "$PIN_REL" ] \
-               && compgen -G "/tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb" >/dev/null; then
-            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_u2604.deb \
-              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
+               && compgen -G "/tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_${DEB_SUFFIX}.deb" >/dev/null; then
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_${PIN_REL%-*}-*_amd64_${DEB_SUFFIX}.deb \
+              | sed -E "s/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_${DEB_SUFFIX}\.deb/\1/" \
               | sort -V | tail -n1)
           else
-            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_u2604.deb \
-              | sed -E 's/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_u2604\.deb/\1/' \
+            DEB_VERSION=$(ls /tmp/ww/slurm-debs/slurm-smd_*_amd64_${DEB_SUFFIX}.deb \
+              | sed -E "s/.*slurm-smd_([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)_amd64_${DEB_SUFFIX}\.deb/\1/" \
               | sort -V | tail -n1)
           fi
           [ -z "$DEB_VERSION" ] && { echo "::error::No DEB version resolved"; exit 1; }
@@ -117,16 +139,19 @@ jobs:
           if [ -n "$PIN_REL" ] && [ "${PIN_REL%-*}" = "${DEB_VERSION%-*}" ]; then
             IMAGE_TAG="$PIN_REL"
           fi
-          echo "Staging Slurm DEBs $DEB_VERSION -> image tag $IMAGE_TAG"
+          echo "Staging Slurm DEBs $DEB_VERSION ($DEB_SUFFIX) -> image tag $IMAGE_TAG"
           mkdir -p debs
-          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_u2604.deb debs/
+          cp /tmp/ww/slurm-debs/*_${DEB_VERSION}_*_${DEB_SUFFIX}.deb debs/
           echo "deb_version=$DEB_VERSION" >> $GITHUB_ENV
           echo "image_tag=$IMAGE_TAG" >> $GITHUB_ENV
 
       - name: 🐳 Build User Image
         run: |
           set -o pipefail
-          docker build -f images/user/Dockerfile --build-arg IMAGE_VERSION="${{ env.image_tag }}" -t slp:user . 2>&1 | tee /tmp/build.log || {
+          docker build -f images/user/Dockerfile \
+            --build-arg UBUNTU_RELEASE="${{ matrix.ubuntu_release }}" \
+            --build-arg IMAGE_VERSION="${{ env.image_tag }}" \
+            -t slp:user . 2>&1 | tee /tmp/build.log || {
             echo "::error::user build failed: $(grep -vE '^ #[0-9]+ \[|^ *[0-9]+ \||^>>>|^ ---$' /tmp/build.log | tail -n8 | tr '\n' ' ' | cut -c1-800)"
             exit 1
           }
@@ -145,7 +170,7 @@ jobs:
           printf 'ClusterName=slptest\nSlurmctldHost=localhost(127.0.0.1)\nPlugStackConfig=/etc/slurm/plugstack.conf\n' > test-slurm.conf
           CONFMNT="-v $PWD/test-slurm.conf:/etc/slurm/slurm.conf:ro"
           check "containment sentinel" docker run --rm --entrypoint bash slp:user -c 'grep -q "${{ env.image_tag }}" /etc/slurm-login-pods-release'
-          check "Ubuntu 26.04 base"    docker run --rm --entrypoint bash slp:user -c '. /etc/os-release && test "$VERSION_ID" = "26.04"'
+          check "Ubuntu base release"  docker run --rm --entrypoint bash slp:user -c '. /etc/os-release && test "$VERSION_ID" = "${{ matrix.ubuntu_release }}"'
           check "srun/sbatch/scontrol" docker run --rm $CONFMNT --entrypoint bash slp:user -c 'srun --version && sbatch --version && scontrol version'
           check "entrypoints + sftp"   docker run --rm --entrypoint bash slp:user -c 'test -x /usr/local/bin/login-shell && test -x /usr/local/bin/container-sshd-entrypoint && test -L /usr/libexec/openssh/sftp-server && test -x /usr/libexec/openssh/sftp-server'
           check "GatewayPorts no"      docker run --rm --entrypoint bash slp:user -c 'grep -q "^GatewayPorts no$" /usr/local/bin/container-sshd-entrypoint'
@@ -163,7 +188,10 @@ jobs:
       - name: 🐳 Build Admin Image
         run: |
           set -o pipefail
-          docker build -f images/admin/Dockerfile --build-arg IMAGE_VERSION="${{ env.image_tag }}" -t slp:admin . 2>&1 | tee /tmp/admin-build.log || {
+          docker build -f images/admin/Dockerfile \
+            --build-arg UBUNTU_RELEASE="${{ matrix.ubuntu_release }}" \
+            --build-arg IMAGE_VERSION="${{ env.image_tag }}" \
+            -t slp:admin . 2>&1 | tee /tmp/admin-build.log || {
             echo "::error::admin build failed: $(grep -vE '^ #[0-9]+ \[|^ *[0-9]+ \||^>>>|^ ---$' /tmp/admin-build.log | tail -n8 | tr '\n' ' ' | cut -c1-800)"
             exit 1
           }
@@ -180,7 +208,7 @@ jobs:
             fi
           }
           check "containment sentinel" docker run --rm --entrypoint bash slp:admin -c 'grep -q "${{ env.image_tag }}" /etc/slurm-login-pods-release'
-          check "Ubuntu 26.04 base"    docker run --rm --entrypoint bash slp:admin -c '. /etc/os-release && test "$VERSION_ID" = "26.04"'
+          check "Ubuntu base release"  docker run --rm --entrypoint bash slp:admin -c '. /etc/os-release && test "$VERSION_ID" = "${{ matrix.ubuntu_release }}"'
           check "admin entrypoints"    docker run --rm --entrypoint bash slp:admin -c 'test -x /usr/local/bin/admin-container-sshd-entrypoint && test -x /usr/local/bin/admin-login-shell && test -x /usr/local/sbin/admin-sync-sssd-ids && grep -q "^GatewayPorts no$" /usr/local/bin/admin-container-sshd-entrypoint'
           check "sssd UID/GID sync"    docker run --rm --entrypoint bash slp:admin -c '/usr/local/sbin/admin-sync-sssd-ids --owner 104:106 && test "$(getent passwd sssd | cut -d: -f3,4)" = "104:106" && test "$(getent passwd 104 | cut -d: -f1)" = "sssd" && test "$(getent group 106 | cut -d: -f1)" = "sssd"'
           check "sudo+su+pam_sss"      docker run --rm --entrypoint bash slp:admin -lc 'command -v sudo && command -v su && command -v sshd && find /lib /usr/lib -name pam_sss.so | grep -q pam_sss && visudo -cf /etc/sudoers.d/gateway-admins'
@@ -192,6 +220,7 @@ jobs:
           echo "✅ All admin image smoke tests passed (${{ env.image_tag }})"
 
       - name: 🛡️ Trivy Vulnerability Summary (report-only)
+        if: matrix.ubuntu_release == '26.04'
         run: |
           if curl -fsSL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin; then
             {

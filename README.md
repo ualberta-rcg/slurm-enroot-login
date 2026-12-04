@@ -54,7 +54,7 @@ flowchart TD
 
 ```text
 slurm-login-pods/
-  images/user/      Ubuntu 26.04 user pod image, entrypoints, login-pod, sq, seff, diskusage_report
+  images/user/      Ubuntu 26.04 user pod image (`UBUNTU_RELEASE=24.04` optional), entrypoints, login-pod, sq, seff, diskusage_report
   images/admin/     Optional privileged admin-<user> root pod image (sudo + libpam-sss)
   login-gateway/    dispatch, route, spawn, stop, classify-transfer, robot key filter, sshd/PAM/systemd
   slurm/            login partition, pyxis.conf, job_container.conf, job_submit.lua exemption snippets
