@@ -250,6 +250,24 @@ if [[ -n "${LOGIN_GATEWAY_ANNOUNCE_PATH:-${CLUSTER_STATUS_ANNOUNCE:-}}" ]]; then
     SETENV_LINE="${SETENV_LINE} CLUSTER_STATUS_ANNOUNCE=${LOGIN_GATEWAY_ANNOUNCE_PATH:-${CLUSTER_STATUS_ANNOUNCE}}"
 fi
 
+SUPPORTED_KEX=$(/usr/bin/ssh -Q kex 2>/dev/null || true)
+KEX_LIST=()
+for kex in \
+    mlkem768x25519-sha256 \
+    sntrup761x25519-sha512 \
+    sntrup761x25519-sha512@openssh.com \
+    curve25519-sha256 \
+    curve25519-sha256@libssh.org \
+    ecdh-sha2-nistp256 \
+    ecdh-sha2-nistp384 \
+    ecdh-sha2-nistp521; do
+    if grep -qxF "$kex" <<< "$SUPPORTED_KEX"; then
+        KEX_LIST+=("$kex")
+    fi
+done
+KEX_LINE=$(IFS=,; echo "${KEX_LIST[*]}")
+[[ -z "$KEX_LINE" ]] && KEX_LINE="sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521"
+
 {
     echo "Port ${PORT}"
     for line in "${LISTEN_LINES[@]}"; do
@@ -257,6 +275,9 @@ fi
     done
     cat << EOF
 HostKey ${SSHD_DIR}/ssh_host_ed25519_key
+KexAlgorithms ${KEX_LINE}
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
 AuthorizedKeysFile ${SSHD_DIR}/authorized_keys
 PidFile ${SSHD_DIR}/sshd.pid
 UsePAM no

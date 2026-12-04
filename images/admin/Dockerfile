@@ -216,7 +216,16 @@ RUN apt-get update && \
     ibverbs-utils \
     rrdtool \
     && rm -f /etc/ssh/ssh_host_* \
-    && mkdir -p /run/sshd /usr/libexec/openssh \
+    && mkdir -p /run/sshd /usr/libexec/openssh /etc/ssh/sshd_config.d /etc/ssh/ssh_config.d \
+    && KEX_CSV="$(/usr/bin/ssh -Q kex | awk 'BEGIN{ split("mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com curve25519-sha256 curve25519-sha256@libssh.org ecdh-sha2-nistp256 ecdh-sha2-nistp384 ecdh-sha2-nistp521", w, " ") } { s[$0]=1 } END{ out=""; for (i=1; i<=8; i++) if (s[w[i]]) out = (out ? out "," : "") w[i]; print out }')" \
+    && printf '%s\n' \
+        '# Post-Quantum Hybrid KEX & Modern AEAD Cryptography' \
+        "KexAlgorithms ${KEX_CSV}" \
+        'Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr' \
+        'MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com' \
+        > /etc/ssh/sshd_config.d/05-pqc.conf \
+    && cp /etc/ssh/sshd_config.d/05-pqc.conf /etc/ssh/ssh_config.d/05-pqc.conf \
+    && chmod 0644 /etc/ssh/sshd_config.d/05-pqc.conf /etc/ssh/ssh_config.d/05-pqc.conf \
     && ln -sf /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server \
     && rm -rf /var/lib/apt/lists/*
 
